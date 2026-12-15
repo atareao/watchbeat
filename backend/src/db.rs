@@ -428,13 +428,20 @@ impl Database {
         Ok((monitors, total.0, summaries))
     }
 
-    /// Calculate uptime for a batch of monitors in a single query per period
+    /// Calculate uptime for a batch of monitors in two aggregate queries
+    /// (one per period, restricted to the requested ids via `IN (?1..?N)`)
+    /// instead of two queries per monitor. Every requested id is present in
+    /// the result, defaulting to `(None, None)` when a monitor has no valid
+    /// (non-`indeterminate`) checks in the window.
     async fn batch_calculate_uptime(
         &self,
         monitor_ids: &[&str],
     ) -> Result<std::collections::HashMap<String, (Option<f64>, Option<f64>)>> {
         use std::collections::HashMap;
-        let mut result = HashMap::new();
+        let mut result: HashMap<String, (Option<f64>, Option<f64>)> = monitor_ids
+            .iter()
+            .map(|id| (id.to_string(), (None, None)))
+            .collect();
         if monitor_ids.is_empty() {
             return Ok(result);
         }
@@ -442,43 +449,60 @@ impl Database {
         let cutoff_7d = (Utc::now() - chrono::Duration::days(7)).to_rfc3339();
         let cutoff_30d = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
 
+        // Dynamic IN list: ?1..?N for the ids, ?(N+1) for the cutoff.
+        let placeholders: Vec<String> =
+            (1..=monitor_ids.len()).map(|i| format!("?{}", i)).collect();
+        let cutoff_param = monitor_ids.len() + 1;
+        let uptime_sql = format!(
+            "SELECT monitor_id, CAST(COUNT(*) AS INTEGER) AS total, \
+             CAST(SUM(CASE WHEN status='up' THEN 1 ELSE 0 END) AS INTEGER) AS up_count \
+             FROM checks WHERE monitor_id IN ({}) AND checked_at>=?{} \
+             AND status IN ('up','warning','down','error') \
+             GROUP BY monitor_id",
+            placeholders.join(","),
+            cutoff_param
+        );
+
+        let agg = |rows: Vec<(String, i64, i64)>| -> HashMap<String, Option<f64>> {
+            rows.into_iter()
+                .map(|(id, total, up)| {
+                    let uptime = if total > 0 {
+                        Some(up as f64 / total as f64 * 100.0)
+                    } else {
+                        None
+                    };
+                    (id, uptime)
+                })
+                .collect()
+        };
+
+        let mut stmt_7d =
+            sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(uptime_sql.as_str()));
         for &id in monitor_ids {
-            // 7d uptime
-            let uptime_7d: Option<(i64, i64)> = sqlx::query_as(
-                "SELECT CAST(COUNT(*) AS INTEGER) as total, \
-                 CAST(SUM(CASE WHEN status='up' THEN 1 ELSE 0 END) AS INTEGER) as up_count \
-                 FROM checks WHERE monitor_id=? AND checked_at>=? \
-                 AND status IN ('up','warning','down','error')",
-            )
-            .bind(id)
-            .bind(&cutoff_7d)
-            .fetch_optional(&self.pool)
+            stmt_7d = stmt_7d.bind(id);
+        }
+        stmt_7d = stmt_7d.bind(&cutoff_7d);
+        let rows_7d = stmt_7d
+            .fetch_all(&self.pool)
             .await
             .context("Failed to calculate 7d uptime")?;
+        let u7_map = agg(rows_7d);
 
-            let u7 = match uptime_7d {
-                Some((total, up)) if total > 0 => Some(up as f64 / total as f64 * 100.0),
-                _ => None,
-            };
-
-            // 30d uptime
-            let uptime_30d: Option<(i64, i64)> = sqlx::query_as(
-                "SELECT CAST(COUNT(*) AS INTEGER) as total, \
-                 CAST(SUM(CASE WHEN status='up' THEN 1 ELSE 0 END) AS INTEGER) as up_count \
-                 FROM checks WHERE monitor_id=? AND checked_at>=? \
-                 AND status IN ('up','warning','down','error')",
-            )
-            .bind(id)
-            .bind(&cutoff_30d)
-            .fetch_optional(&self.pool)
+        let mut stmt_30d =
+            sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(uptime_sql.as_str()));
+        for &id in monitor_ids {
+            stmt_30d = stmt_30d.bind(id);
+        }
+        stmt_30d = stmt_30d.bind(&cutoff_30d);
+        let rows_30d = stmt_30d
+            .fetch_all(&self.pool)
             .await
             .context("Failed to calculate 30d uptime")?;
+        let u30_map = agg(rows_30d);
 
-            let u30 = match uptime_30d {
-                Some((total, up)) if total > 0 => Some(up as f64 / total as f64 * 100.0),
-                _ => None,
-            };
-
+        for &id in monitor_ids {
+            let u7 = u7_map.get(id).copied().flatten();
+            let u30 = u30_map.get(id).copied().flatten();
             result.insert(id.to_string(), (u7, u30));
         }
 
