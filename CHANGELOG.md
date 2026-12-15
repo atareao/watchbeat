@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.2] - 2026-12-15
+
+### Performance
+
+- **Dashboard uptime batch query (#98, #99)**: `batch_calculate_uptime` pasa de 2 queries por
+  monitor (7d y 30d) a 2 consultas agregadas `GROUP BY monitor_id` filtradas por
+  `monitor_id IN (...)` por carga de `/api/monitors`. Elimina el N+1 que provocaba varios
+  segundos de espera al abrir el dashboard en co1 (232k checks, host bajo carga; slow
+  statement ~4.2s por query). Se preserva la semántica (excluye `indeterminate`, `(None,None)`
+  sin checks atribuibles).
+
+
 ## [0.17.0] - 2026-11-14
 
 ### Features
