@@ -282,7 +282,8 @@ impl Database {
         .await;
 
         // Uptime cache table for fast dashboard loading
-        let _ = sqlx::raw_sql(
+        tracing::info!("Creating monitor_uptime_cache table...");
+        match sqlx::raw_sql(
             "CREATE TABLE IF NOT EXISTS monitor_uptime_cache (
                 monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
                 uptime_7d REAL,
@@ -291,12 +292,21 @@ impl Database {
             )",
         )
         .execute(&pool)
-        .await;
-        let _ = sqlx::raw_sql(
+        .await
+        {
+            Ok(_) => tracing::info!("monitor_uptime_cache table created/verified"),
+            Err(e) => tracing::error!("Failed to create monitor_uptime_cache table: {}", e),
+        }
+        tracing::info!("Creating idx_uptime_cache_computed index...");
+        match sqlx::raw_sql(
             "CREATE INDEX IF NOT EXISTS idx_uptime_cache_computed ON monitor_uptime_cache(computed_at)",
         )
         .execute(&pool)
-        .await;
+        .await
+        {
+            Ok(_) => tracing::info!("idx_uptime_cache_computed index created/verified"),
+            Err(e) => tracing::error!("Failed to create idx_uptime_cache_computed index: {}", e),
+        }
 
         // Refresh planner statistics so SQLite picks the covering index (#33).
         // `ANALYZE` is cheap on an empty/small DB and idempotent.
@@ -1119,14 +1129,6 @@ impl Database {
         .bind(&check.error_kind)
         .execute(&self.pool).await
         .context("Failed to insert check")?;
-
-        // Invalidate uptime cache for this monitor (async, fire-and-forget)
-        // We don't await to avoid adding latency to check insertion
-        let db_clone = self.clone();
-        let monitor_id = check.monitor_id.clone();
-        tokio::spawn(async move {
-            let _ = db_clone.invalidate_uptime_cache(monitor_id).await;
-        });
 
         Ok(result.last_insert_rowid() as i64)
     }
