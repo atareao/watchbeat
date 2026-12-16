@@ -127,6 +127,15 @@ pub struct MonitorSummary {
     pub last_seen_at: Option<String>,
 }
 
+/// Uptime cache entry — pre-computed uptime values for a monitor.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct MonitorUptimeCache {
+    pub monitor_id: String,
+    pub uptime_7d: Option<f64>,
+    pub uptime_30d: Option<f64>,
+    pub computed_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelinePoint {
     pub checked_at: String,
