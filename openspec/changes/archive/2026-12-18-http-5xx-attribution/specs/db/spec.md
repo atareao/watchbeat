@@ -5,6 +5,26 @@ TBD - created by archiving change checks-perf. Update Purpose after archive.
 
 ## ADDED Requirements
 
+### Requirement: Persistencia/migración de network_health
+
+La tabla `checks` SHALL incluir un campo `network_health` (TEXT, nullable) para persistir el estado de la red en el momento del check. La migración SHALL asegurar que este campo exista y que los checks antiguos se inicialicen con `unknown`.
+
+#### Scenario: Migración idempotente
+Given una base de datos existente sin el campo `network_health`
+When se inicializa la DB
+Then se añade la columna `network_health` a `checks`
+And volver a inicializar no produce error
+
+#### Scenario: Persistir el estado de red
+Given un check con estado de red `healthy`
+When se guarda con `insert_check`
+Then la fila almacena `network_health = 'healthy'`
+
+#### Scenario: Inicialización de checks antiguos
+Given un check antiguo sin `network_health`
+When se lee el check
+Then el campo `network_health` expone `unknown`
+
 ### Requirement: Índice DESC para queries de timeline
 
 ```sql
@@ -149,15 +169,3 @@ When se consulta el estado del dashboard
 Then el total es la suma de los tres recuentos
 And existe un recuento `indeterminate_monitors`
 And los monitores sin check o deshabilitados no alteran ese invariante
-
-### Requirement: Estadísticas del planner
-
-Tras ejecutar las migraciones, `init_db` SHALL ejecutar `ANALYZE` para que el
-planificador de SQLite disponga de estadísticas actualizadas de las tablas e
-índices.
-
-#### Scenario: ANALYZE tras la migración
-Given una base de datos recién abierta
-When `Database::open` termina
-Then existe la tabla interna `sqlite_stat1`
-And contiene al menos una fila para el índice `idx_checks_timeline`
