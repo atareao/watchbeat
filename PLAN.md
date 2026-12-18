@@ -11,6 +11,9 @@
 - ✅ reqwest::Client global reutilizado
 - ✅ Nullable fields corregidos (latency_threshold_ms, notifier_id, templates)
 - ✅ Frontend: refresh silencioso sin spinner, latestCheck independiente
+- ✅ **Cache uptime monitor_dashboard (monitor_uptime_cache + background recompute)**
+- ✅ **Removida invalidación de cache en insert_check (evita recomputación por cada check nuevo)**
+- ✅ **Fix HTTP 5xx attribution during network outages (PLAN-018)**
 
 ## Pendiente
 

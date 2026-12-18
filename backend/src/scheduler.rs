@@ -569,7 +569,12 @@ pub(crate) async fn run_monitor_check(
 
     // ── Attribution (Fase 3, D6): combine the failure cause with the health of
     // our own egress. `indeterminate` means the failure is not the target's.
-    let attributed = attribution::attribute(&outcome.status, outcome.cause, health.current());
+    let attributed = attribution::attribute(
+        &outcome.status,
+        outcome.cause,
+        health.current(),
+        outcome.status_code,
+    );
     let is_indeterminate = attributed == attribution::INDETERMINATE;
 
     // Confirmation logic
@@ -609,6 +614,7 @@ pub(crate) async fn run_monitor_check(
         tls_cert_expires_at: outcome.tls.as_ref().and_then(|t| t.cert_expires_at.clone()),
         tls_cert_days_left: outcome.tls.as_ref().and_then(|t| t.cert_days_left),
         error_kind: outcome.cause.map(|cause| cause.as_str().to_string()),
+        network_health: Some(health.current().as_str().to_string()),
     };
 
     // Write to DB when status changes OR at least once per interval_secs (time-based sampling)
@@ -1640,6 +1646,7 @@ mod tests {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: Some(FailureCause::ConnectRefused.as_str().to_string()),
+            network_health: Some("unknown".into()),
         };
 
         let with_cause: serde_json::Value =

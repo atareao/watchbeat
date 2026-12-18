@@ -1,5 +1,6 @@
 import React from 'react';
 import { Card, Tag, Typography, Space, Button, Dropdown, Modal, Popconfirm, message, Tooltip } from 'antd';
+import { statusStyle, type Status } from '../theme/statusStyles';
 import {
   PlayCircleOutlined, MoreOutlined, HeartOutlined, CopyOutlined,
   GlobalOutlined, ApiOutlined, WifiOutlined, SafetyOutlined,
@@ -7,7 +8,6 @@ import {
 } from '@ant-design/icons';
 import type { MonitorSummary } from '../api/http';
 import { runCheck, toggleMonitor } from '../api/http';
-import { statusStyle, type Status } from '../theme/statusStyles';
 import { useNavigate } from 'react-router';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -164,7 +164,13 @@ export default function MonitorCard({ item, onEdit, onDelete, onRefresh, breaker
                   real background (a custom colour in the default `filled` variant
                   becomes the *text* colour on a light tint). The pair keeps
                   >= 4.5:1 contrast (WCAG AA) in both themes. */}
-              <Tag variant="solid" color={cfg.tagBg} style={{ color: cfg.tagText }}>{statusLabel}</Tag>
+              {item.last_status === 'indeterminate' ? (
+                <Tooltip title="Fallo no atribuible al target: posible caída de la conectividad saliente del servidor (egress/DNS)">
+                  <Tag variant="solid" color={cfg.tagBg} style={{ color: cfg.tagText }}>{statusLabel}</Tag>
+                </Tooltip>
+              ) : (
+                <Tag variant="solid" color={cfg.tagBg} style={{ color: cfg.tagText }}>{statusLabel}</Tag>
+              )}
               {breakerOpen && (
                 <Tooltip title="Notificaciones suprimidas por tormenta">
                   <Tag
