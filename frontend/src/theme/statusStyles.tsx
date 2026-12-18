@@ -7,6 +7,7 @@ import {
   QuestionCircleOutlined,
   WarningOutlined,
 } from "@ant-design/icons";
+import { Tooltip } from 'antd';
 
 /**
  * Health status of a monitor or a timeline bucket. Mirrors the statuses the
@@ -153,6 +154,52 @@ export const STATUS_STYLES: Record<Status, StatusStyle> = {
     icon: <MinusCircleOutlined aria-hidden style={{ color: "#6b7280", fontSize: ICON_SIZE }} />,
   },
 };
+
+/**
+ * Human-readable tooltip text for a monitor with status `indeterminate`,
+ * enriched with `network_health` when present.
+ *
+ * - `down`       → "…red de salida caída"
+ * - `dns_degraded` → "…DNS de salida degradado"
+ * - `healthy`    → "…la red local estaba sana"
+ * - `unknown` o ausente → "Fallo no atribuible al target: posible caída de la conectividad saliente del servidor (egress/DNS)"
+ */
+export function indeterminateTooltip(networkHealth?: string | null): string {
+  const base = "Fallo no atribuible al target: posible caída de la conectividad saliente del servidor (egress/DNS)";
+  if (!networkHealth) return base;
+  switch (networkHealth) {
+    case "down":
+      return "…red de salida caída";
+    case "dns_degraded":
+      return "…DNS de salida degradado";
+    case "healthy":
+      return "…la red local estaba sana";
+    case "unknown":
+      return base;
+    default:
+      return base;
+  }
+}
+
+/**
+ * Small badge label shown in the checks table column for `network_health`.
+ * Returns `—` when the value is absent / null / undefined.
+ */
+export function networkHealthLabel(networkHealth?: string | null): string {
+  if (!networkHealth) return "—";
+  switch (networkHealth) {
+    case "healthy":
+      return "🟢";
+    case "dns_degraded":
+      return "🟡";
+    case "down":
+      return "🔴";
+    case "unknown":
+      return "⚪";
+    default:
+      return "—";
+  }
+}
 
 /**
  * Resolve the style for a (possibly unknown) status string, falling back to
