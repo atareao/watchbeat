@@ -348,8 +348,13 @@ pub async fn run_check(
 
     // Same attribution as the scheduled path (D6): a failure caused by our own
     // degraded egress must never surface as a `down` of the target.
-    let status = attribution::attribute(&outcome.status, outcome.cause, state.netcheck.current())
-        .to_string();
+    let status = attribution::attribute(
+        &outcome.status,
+        outcome.cause,
+        state.netcheck.current(),
+        outcome.status_code,
+    )
+    .to_string();
 
     let now = chrono::Utc::now().to_rfc3339();
     let check = CheckResult {
@@ -363,6 +368,7 @@ pub async fn run_check(
         tls_cert_expires_at: outcome.tls.as_ref().and_then(|t| t.cert_expires_at.clone()),
         tls_cert_days_left: outcome.tls.as_ref().and_then(|t| t.cert_days_left),
         error_kind: outcome.cause.map(|cause| cause.as_str().to_string()),
+        network_health: Some(state.netcheck.current().as_str().to_string()),
     };
 
     let check_id = state
