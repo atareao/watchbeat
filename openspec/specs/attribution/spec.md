@@ -57,6 +57,27 @@ When se atribuye el resultado
 Then el veredicto es el de la tabla D5 para esa causa y esa salud de red
 And la atribución NO mantiene una copia propia de la tabla
 
+#### Scenario: HTTP 4xx/5xx con red caída se atribuye al target
+
+Given un fallo con `status_code` en el rango 4xx o 5xx
+And cualquier salud de red (incluida `down`)
+When se clasifica el resultado
+Then el estado es `down`
+
+#### Scenario: HTTP 5xx con DNS degradado se atribuye al target
+
+Given un fallo con `status_code` 5xx
+And salud de red `dns_degraded`
+When se clasifica el resultado
+Then el estado es `down`
+
+#### Scenario: Fallo de red pura con red caída queda indeterminado
+
+Given un fallo de red pura (`connect_refused`, `connect_timeout`, `network_unreachable`, `dns_timeout`, `dns_servfail` o `tls_error`)
+And salud de red `down`
+When se clasifica el resultado
+Then el estado es `indeterminate`
+
 ### Requirement: El estado indeterminate no es una caída atribuible
 
 `indeterminate` SHALL representar un fallo que NO puede atribuirse al target.
