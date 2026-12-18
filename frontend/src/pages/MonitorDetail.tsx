@@ -43,7 +43,7 @@ import {
   type TimelineBucket,
 } from "../api/http";
 import { useSse } from "../hooks/useSse";
-import { statusStyle, STATUS_STYLES } from "../theme/statusStyles";
+import { statusStyle, STATUS_STYLES, networkHealthLabel, indeterminateTooltip } from "../theme/statusStyles";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
 import "dayjs/locale/es";
@@ -1095,6 +1095,7 @@ export default function MonitorDetail() {
         // `?? null` guards against a payload missing the key (undefined would
         // leak into a `string | null` field).
         error_kind: event.error_kind ?? null,
+        network_health: event.network_health ?? null,
         checked_at: event.checked_at,
         tls_cert_expires_at: prev?.tls_cert_expires_at ?? null,
         tls_cert_days_left: prev?.tls_cert_days_left ?? null,
@@ -1260,6 +1261,26 @@ export default function MonitorDetail() {
                 </Text>
               ) : null,
           },
+          {
+            title: "Red",
+            dataIndex: "network_health",
+            key: "network_health",
+            width: 80,
+            render: (v: string | null) => {
+              switch (v) {
+                case "healthy":
+                  return <Tag color="green">sano</Tag>;
+                case "dns_degraded":
+                  return <Tag color="gold">DNS degradado</Tag>;
+                case "down":
+                  return <Tag color="red">sin red</Tag>;
+                case "unknown":
+                  return <Tag color="default">desconocida</Tag>;
+                default:
+                  return <Text type="secondary" style={{ fontSize: 12 }}>—</Text>;
+              }
+            },
+          },
         ]),
     {
       title: "Fecha",
@@ -1310,15 +1331,21 @@ export default function MonitorDetail() {
               return <Tag color={cfg.color}>{cfg.text}</Tag>;
             })()
           ) : (
-            <Tag
-              color={
-                latestCheck ? STATUS_TAG[latestCheck.status]?.color : "default"
-              }
+            <Tooltip
+              title={latestCheck?.status === 'indeterminate'
+                ? indeterminateTooltip(latestCheck?.network_health)
+                : undefined}
             >
-              {latestCheck
-                ? (STATUS_TAG[latestCheck.status]?.text ?? "—")
-                : "Sin datos"}
-            </Tag>
+              <Tag
+                color={
+                  latestCheck ? STATUS_TAG[latestCheck.status]?.color : "default"
+                }
+              >
+                {latestCheck
+                  ? (STATUS_TAG[latestCheck.status]?.text ?? "—")
+                  : "Sin datos"}
+              </Tag>
+            </Tooltip>
           )}
         </Descriptions.Item>
       </Descriptions>

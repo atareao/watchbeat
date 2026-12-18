@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import {
-  Card, Col, Row, Statistic, Typography, Spin, Tag, Button, Input, Select, Pagination, Space, Modal, Form, InputNumber, Switch, Tabs, message,
+  Card, Col, Row, Statistic, Typography, Spin, Tag, Tooltip, Button, Input, Select, Pagination, Space, Modal, Form, InputNumber, Switch, Tabs, message,
 } from 'antd';
 import {
   RocketOutlined, CheckCircleOutlined, CloseCircleOutlined,
@@ -429,12 +429,14 @@ export default function Dashboard() {
         </Col>
         <Col xs={12} sm={12} lg={6} xl={4}>
           <Card>
-            <Statistic
-              title="Indeterminados"
-              value={indeterminateItems}
-              prefix={<QuestionCircleOutlined style={{ color: statusStyle('indeterminate').color }} />}
-              valueStyle={{ color: statusStyle('indeterminate').color }}
-            />
+            <Tooltip title="Fallo no atribuible al target: posible caída de la conectividad saliente del servidor (egress/DNS)">
+              <Statistic
+                title="Indeterminados"
+                value={indeterminateItems}
+                prefix={<QuestionCircleOutlined style={{ color: statusStyle('indeterminate').color }} />}
+                valueStyle={{ color: statusStyle('indeterminate').color }}
+              />
+            </Tooltip>
           </Card>
         </Col>
         <Col xs={12} sm={12} lg={6} xl={4}>

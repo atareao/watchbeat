@@ -10,6 +10,8 @@ export interface CheckEvent {
   /** Machine-readable failure cause (e.g. "connect_refused", "dns_nxdomain").
    * Always present on the wire; `null` when there is no attributable cause. */
   error_kind: string | null;
+  /** Network egress/DNS health at check time. May be absent on old checks. */
+  network_health?: "healthy" | "dns_degraded" | "down" | "unknown" | null;
   checked_at: string;
 }
 

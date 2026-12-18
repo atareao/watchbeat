@@ -51,6 +51,11 @@ pub struct CheckResult {
     /// same shape, because the field is skipped when the check has no cause.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    /// Network health at check time (D3). Used for UI tooltips and status.
+    /// Values: `healthy`, `dns_degraded`, `down`, `unknown`.
+    /// Added in PLAN-018 to improve `indeterminate` visibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_health: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +130,15 @@ pub struct MonitorSummary {
     pub token: Option<String>,
     pub grace_seconds: Option<i64>,
     pub last_seen_at: Option<String>,
+}
+
+/// Uptime cache entry — pre-computed uptime values for a monitor.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct MonitorUptimeCache {
+    pub monitor_id: String,
+    pub uptime_7d: Option<f64>,
+    pub uptime_30d: Option<f64>,
+    pub computed_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -735,6 +749,7 @@ mod tests {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: error_kind.map(str::to_string),
+            network_health: Some("unknown".into()),
         }
     }
 

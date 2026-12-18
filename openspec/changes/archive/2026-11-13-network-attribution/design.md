@@ -46,17 +46,24 @@ Ver `proposal.md` — Why. Tras la Fase 2:
   (lectura no bloqueante del último valor) o `Arc<AtomicU8>`. El `current()` es
   **no bloqueante** y nunca hace await.
 - **D5 · Clasificador puro.** `attribution::classify(cause: Option<FailureCause>,
-  health: NetworkHealth) -> &'static str` sin I/O, tabla de verdad explícita:
+  health: NetworkHealth, status_code: Option<u16>) -> &'static str` sin I/O,
+  tabla de verdad explícita:
 
-  | cause | health | status |
-  |---|---|---|
-  | `None` (OK) | cualquiera | `up` |
-  | `DnsNxdomain` | cualquiera | `down` (config del target) |
-  | fallo | `Unknown` | status base (`status_for`) |
-  | fallo | `Healthy` | status base |
-  | `DnsTimeout`/`DnsServfail` | `DnsDegraded` | `indeterminate` |
-  | otro fallo | `DnsDegraded` | status base |
-  | fallo ≠ `DnsNxdomain` | `Down` | `indeterminate` |
+  | cause | health | status_code | status |
+  |---|---|---|---|
+  | `None` (OK) | cualquiera | None | `up` |
+  | `None` (OK) | cualquiera | 4xx/5xx | `down` |
+  | `DnsNxdomain` | cualquiera | * | `down` (config del target) |
+  | fallo | `Unknown` | None | status base (`status_for`) |
+  | fallo | `Healthy` | None | status base |
+  | `DnsTimeout`/`DnsServfail` | `DnsDegraded` | None | `indeterminate` |
+  | otro fallo | `DnsDegraded` | None | status base |
+  | fallo ≠ `DnsNxdomain` | `Down` | None | `indeterminate` |
+  | *cualquier* | *cualquier* | 4xx/5xx | `down` |
+
+  **Nota:** Los códigos de estado HTTP 4xx y 5xx prueban que se alcanzó el target
+  (recibimos una respuesta HTTP), por lo que siempre se tratan como fallos del
+  target (`down`), independientemente de la salud de la red local.
 
 - **D6 · Aplicación en dos puntos.** La atribución se aplica en (a) el path
   programado (`run_monitor_check`) y (b) el `run-check` manual de la ruta, usando
@@ -79,9 +86,11 @@ Ver `proposal.md` — Why. Tras la Fase 2:
 - [`Down` de red oculta un `down` real del target] → es el comportamiento
   **deseado**: durante una caída de red del host no se puede atribuir; se marca
   `indeterminate` y no alerta.
-- [`connect_refused`/`http_status` con red `down` podrían ser evidencia de que el
-  target sí se alcanzó] → se ignora en esta fase (verdad simplificada del plan);
-  anotado como follow-up.
+- **RESUELTO**: [`connect_refused`/`http_status` con red `down` podrían ser evidencia de que el
+  target sí se alcanzó] → **AHORA RESUELTO**: HTTP 4xx/5xx siempre son `down` porque
+  prueban que se recibió una respuesta del target. Solo los fallos de red puros
+  (connect_refused, connect_timeout, network_unreachable, dns_timeout, dns_servfail, tls_error)
+  se vuelven `indeterminate` cuando la red local está `Down`.
 
 ## Migration Plan
 

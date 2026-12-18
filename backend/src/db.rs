@@ -88,12 +88,35 @@ impl Database {
                 monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
                 status TEXT NOT NULL, status_code INTEGER,
                 response_time_ms INTEGER NOT NULL DEFAULT 0, error_message TEXT, checked_at TEXT NOT NULL,
-                tls_cert_expires_at TEXT, tls_cert_days_left INTEGER, error_kind TEXT
+                tls_cert_expires_at TEXT, tls_cert_days_left INTEGER, error_kind TEXT, network_health TEXT
             )",
         )
         .execute(&pool)
         .await
         .context("Failed to create checks table")?;
+        // Idempotent migration: ensure network_health column exists for pre-existing DBs.
+        // SQLite no soporta ALTER TABLE ... ADD COLUMN IF NOT EXISTS, así que comprobamos
+        // la existencia mediante PRAGMA y añadimos la columna solo si falta.
+        // Idempotent migration: ensure network_health column exists for pre-existing DBs.
+        // SQLite no soporta ALTER TABLE ... ADD COLUMN IF NOT EXISTS, así que comprobamos
+        // la existencia mediante PRAGMA y añadimos la columna solo si falta.
+        let rows: Vec<(i64, String)> =
+            sqlx::query_as("SELECT cid, name FROM pragma_table_info('checks') ORDER BY cid")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let columns: Vec<String> = rows.into_iter().map(|(_, name)| name).collect();
+        if !columns.contains(&"network_health".to_string()) {
+            sqlx::raw_sql("ALTER TABLE checks ADD COLUMN network_health TEXT")
+                .execute(&pool)
+                .await
+                .context("Failed to add network_health column via migration")?;
+        } else {
+            tracing::debug!(
+                column = "network_health",
+                "column already present, skipping migration"
+            );
+        }
 
         // Single covering index for every per-monitor query (#33):
         //   - `get_checks` / `get_latest_check` / `get_timeline` (prefix + DESC order)
@@ -281,6 +304,33 @@ impl Database {
         .execute(&pool)
         .await;
 
+        // Uptime cache table for fast dashboard loading
+        tracing::info!("Creating monitor_uptime_cache table...");
+        match sqlx::raw_sql(
+            "CREATE TABLE IF NOT EXISTS monitor_uptime_cache (
+                monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+                uptime_7d REAL,
+                uptime_30d REAL,
+                computed_at TEXT NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        {
+            Ok(_) => tracing::info!("monitor_uptime_cache table created/verified"),
+            Err(e) => tracing::error!("Failed to create monitor_uptime_cache table: {}", e),
+        }
+        tracing::info!("Creating idx_uptime_cache_computed index...");
+        match sqlx::raw_sql(
+            "CREATE INDEX IF NOT EXISTS idx_uptime_cache_computed ON monitor_uptime_cache(computed_at)",
+        )
+        .execute(&pool)
+        .await
+        {
+            Ok(_) => tracing::info!("idx_uptime_cache_computed index created/verified"),
+            Err(e) => tracing::error!("Failed to create idx_uptime_cache_computed index: {}", e),
+        }
+
         // Refresh planner statistics so SQLite picks the covering index (#33).
         // `ANALYZE` is cheap on an empty/small DB and idempotent.
         let _ = sqlx::raw_sql("ANALYZE").execute(&pool).await;
@@ -316,7 +366,7 @@ impl Database {
     ) -> Result<(Vec<Monitor>, i64, Vec<MonitorSummary>)> {
         let offset = (page - 1) * per_page;
 
-        // Build dynamic WHERE clause
+        // Build dynamic WHERE clause for monitors table
         let mut conditions: Vec<String> = Vec::new();
         let mut bindings: Vec<String> = Vec::new();
 
@@ -329,43 +379,51 @@ impl Database {
             conditions.push(format!("m.monitor_type = ?{}", idx));
             bindings.push(t.to_string());
         }
+        // Status filter will be applied after the CTE join on lc.status
         if let Some(s) = filter_status.filter(|s| !s.is_empty()) {
-            conditions.push("c.status = ?".to_string());
+            let idx = bindings.len() + 1;
+            conditions.push(format!("lc.status = ?{}", idx));
             bindings.push(s.to_string());
         }
 
-        let where_clause = if conditions.is_empty() {
+        let monitor_where = if conditions.is_empty() {
             String::new()
         } else {
             format!("WHERE {}", conditions.join(" AND "))
         };
 
-        // For status filter we must use the subquery approach for the WHERE
-        // Let's use a simpler approach with raw SQL string building
+        // CTE to get latest check per monitor using ROW_NUMBER()
+        // Replaces: LEFT JOIN checks c ON c.id = (SELECT id FROM checks WHERE monitor_id = m.id ORDER BY checked_at DESC LIMIT 1)
+        const LATEST_CHECKS_CTE: &str = "WITH latest_checks AS (
+            SELECT monitor_id, status, response_time_ms, checked_at,
+            ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY checked_at DESC) AS rn
+            FROM checks
+            ) ";
+
         let base_query = format!(
-            "SELECT m.id, m.name, m.monitor_type, m.target, m.config_json, \
+            "{}SELECT m.id, m.name, m.monitor_type, m.target, m.config_json, \
              m.interval_seconds, m.timeout_seconds, m.enabled, m.notifier_id, \
              m.confirmations_required, m.failed_checks, m.tags, \
              m.latency_threshold_ms, m.message_template_down, m.message_template_latency, \
              m.message_template_up, m.message_template_expiry, m.token, m.grace_seconds, m.last_seen_at, m.created_at, m.updated_at, \
-             c.status AS last_status, c.response_time_ms AS last_response_time_ms, \
-             c.checked_at AS last_checked_at \
+             lc.status AS last_status, lc.response_time_ms AS last_response_time_ms, \
+             lc.checked_at AS last_checked_at \
              FROM monitors m \
-             LEFT JOIN checks c ON c.id = (SELECT id FROM checks WHERE monitor_id = m.id ORDER BY checked_at DESC LIMIT 1) \
+             LEFT JOIN latest_checks lc ON lc.monitor_id = m.id AND lc.rn = 1 \
              {}",
-            where_clause
+            LATEST_CHECKS_CTE, monitor_where
         );
 
         let count_query = format!(
-            "SELECT COUNT(*) FROM monitors m \
-             LEFT JOIN checks c ON c.id = (SELECT id FROM checks WHERE monitor_id = m.id ORDER BY checked_at DESC LIMIT 1) \
+            "{}SELECT COUNT(*) FROM monitors m \
+             LEFT JOIN latest_checks lc ON lc.monitor_id = m.id AND lc.rn = 1 \
              {}",
-            where_clause
+            LATEST_CHECKS_CTE, monitor_where
         );
 
         let order_query = format!("{} ORDER BY m.name LIMIT ? OFFSET ?", base_query);
 
-        // Build and execute the count query
+        // Execute count query
         let mut count_stmt = sqlx::query_as::<_, (i64,)>(sqlx::AssertSqlSafe(count_query.as_str()));
         for val in &bindings {
             count_stmt = count_stmt.bind(val);
@@ -375,7 +433,7 @@ impl Database {
             .await
             .context("Failed to count monitors")?;
 
-        // Build and execute the data query
+        // Execute data query
         let mut stmt =
             sqlx::query_as::<_, MonitorWithSummaryRow>(sqlx::AssertSqlSafe(order_query.as_str()));
         for val in &bindings {
@@ -387,15 +445,17 @@ impl Database {
             .await
             .context("Failed to list monitors (paginated)")?;
 
-        // Convert to Monitor and MonitorSummary, compute uptime for each
+        // Convert rows to Monitor and MonitorSummary
         let mut monitors = Vec::with_capacity(rows.len());
         let mut summaries = Vec::with_capacity(rows.len());
+        let mut monitor_ids = Vec::with_capacity(rows.len());
 
         for row in rows {
             let last_status = row.last_status.clone();
             let last_response_time_ms = row.last_response_time_ms;
             let last_checked_at = row.last_checked_at.clone();
             let m: Monitor = row.into();
+            monitor_ids.push(m.id.clone());
             let summary = MonitorSummary {
                 id: m.id.clone(),
                 name: m.name.clone(),
@@ -415,13 +475,64 @@ impl Database {
             summaries.push(summary);
         }
 
-        // Compute uptime for the returned monitors in batch
-        let summary_ids: Vec<&str> = summaries.iter().map(|s| s.id.as_str()).collect();
-        let uptimes = self.batch_calculate_uptime(&summary_ids).await?;
-        for s in &mut summaries {
-            if let Some(u) = uptimes.get(s.id.as_str()) {
-                s.uptime_7d = u.0;
-                s.uptime_30d = u.1;
+        // Uptime: try cache first, fallback to on-demand compute if cache is stale/missing
+        if !monitor_ids.is_empty() {
+            // Fetch cache entries for these monitors
+            let cache = self
+                .get_uptime_cache(&monitor_ids.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+                .await?;
+            let now = Utc::now();
+            let stale_threshold = chrono::Duration::minutes(10); // consider stale after 10 minutes
+
+            let mut missing_or_stale: Vec<&str> = Vec::new();
+
+            for (i, s) in summaries.iter_mut().enumerate() {
+                let mid = &monitor_ids[i];
+                if let Some((cached_7d, cached_30d, computed_at_str)) = cache.get(mid) {
+                    // Parse computed_at and check staleness
+                    if let Ok(computed_at) = chrono::DateTime::parse_from_rfc3339(computed_at_str) {
+                        let age = now - computed_at.with_timezone(&chrono::Utc);
+                        if age <= stale_threshold {
+                            // Cache is fresh, use it
+                            s.uptime_7d = *cached_7d;
+                            s.uptime_30d = *cached_30d;
+                            continue;
+                        }
+                    }
+                }
+                // Cache miss or stale
+                missing_or_stale.push(mid);
+            }
+
+            // Compute uptime on-demand for missing/stale monitors
+            if !missing_or_stale.is_empty() {
+                let computed = self.batch_calculate_uptime(&missing_or_stale).await?;
+                // Update summaries with computed values
+                for (i, s) in summaries.iter_mut().enumerate() {
+                    let mid = &monitor_ids[i];
+                    if missing_or_stale.contains(&mid.as_str()) {
+                        if let Some((u7, u30)) = computed.get(mid) {
+                            s.uptime_7d = *u7;
+                            s.uptime_30d = *u30;
+                        }
+                    }
+                }
+                // Async update cache in background (fire-and-forget)
+                // Need owned strings for the 'static lifetime required by tokio::spawn
+                let entries: Vec<(String, Option<f64>, Option<f64>)> = missing_or_stale
+                    .iter()
+                    .filter_map(|mid| {
+                        computed
+                            .get(*mid)
+                            .map(|(u7, u30)| (mid.to_string(), *u7, *u30))
+                    })
+                    .collect();
+                if !entries.is_empty() {
+                    let db_clone = self.clone();
+                    tokio::spawn(async move {
+                        let _ = db_clone.upsert_uptime_cache(&entries).await;
+                    });
+                }
             }
         }
 
@@ -507,6 +618,192 @@ impl Database {
         }
 
         Ok(result)
+    }
+
+    /// Fetch uptime cache entries for the given monitor IDs.
+    /// Returns a map of monitor_id -> (uptime_7d, uptime_30d, computed_at).
+    pub async fn get_uptime_cache(
+        &self,
+        monitor_ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, (Option<f64>, Option<f64>, String)>> {
+        use std::collections::HashMap;
+        let mut result = HashMap::new();
+        if monitor_ids.is_empty() {
+            return Ok(result);
+        }
+
+        let placeholders: Vec<String> =
+            (1..=monitor_ids.len()).map(|i| format!("?{}", i)).collect();
+        let in_clause = placeholders.join(",");
+
+        let sql = format!(
+            "SELECT monitor_id, uptime_7d, uptime_30d, computed_at \
+             FROM monitor_uptime_cache \
+             WHERE monitor_id IN ({})",
+            in_clause
+        );
+        let mut query = sqlx::query_as::<_, (String, Option<f64>, Option<f64>, String)>(
+            sqlx::AssertSqlSafe(sql.as_str()),
+        );
+        for id in monitor_ids {
+            query = query.bind(id);
+        }
+        let rows = query
+            .fetch_all(&self.pool)
+            .await
+            .context("Failed to fetch uptime cache")?;
+
+        for (id, u7, u30, computed_at) in rows {
+            result.insert(id, (u7, u30, computed_at));
+        }
+
+        Ok(result)
+    }
+
+    /// Upsert uptime cache entries for multiple monitors.
+    pub async fn upsert_uptime_cache(
+        &self,
+        entries: &[(String, Option<f64>, Option<f64>)],
+    ) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+
+        let now = Utc::now().to_rfc3339();
+
+        // Use a transaction for atomicity
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .context("Failed to begin transaction")?;
+
+        for (monitor_id, uptime_7d, uptime_30d) in entries {
+            sqlx::query(
+                "INSERT INTO monitor_uptime_cache (monitor_id, uptime_7d, uptime_30d, computed_at)
+                 VALUES (?, ?, ?, ?)
+                 ON CONFLICT(monitor_id) DO UPDATE SET
+                     uptime_7d = excluded.uptime_7d,
+                     uptime_30d = excluded.uptime_30d,
+                     computed_at = excluded.computed_at",
+            )
+            .bind(monitor_id)
+            .bind(*uptime_7d)
+            .bind(*uptime_30d)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await
+            .context("Failed to upsert uptime cache")?;
+        }
+
+        tx.commit().await.context("Failed to commit uptime cache")?;
+        Ok(())
+    }
+
+    /// Invalidate uptime cache for a specific monitor (set computed_at to epoch).
+    /// This forces a recomputation on next access.
+    pub async fn invalidate_uptime_cache(&self, monitor_id: String) -> Result<()> {
+        sqlx::query(
+            "UPDATE monitor_uptime_cache SET computed_at = '1970-01-01T00:00:00Z' WHERE monitor_id = ?",
+        )
+        .bind(monitor_id)
+        .execute(&self.pool)
+        .await
+        .context("Failed to invalidate uptime cache")?;
+        Ok(())
+    }
+
+    /// Recompute uptime cache for ALL monitors (used by background job).
+    /// Returns the number of monitors updated.
+    pub async fn recompute_all_uptime_cache(&self) -> Result<usize> {
+        // Get all monitor IDs
+        let monitor_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM monitors")
+            .fetch_all(&self.pool)
+            .await
+            .context("Failed to fetch monitor IDs for uptime cache recomputation")?;
+
+        if monitor_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let cutoff_7d = (Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let cutoff_30d = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+
+        // Single query for 7d uptime per monitor
+        let query_7d = format!(
+            "SELECT monitor_id,
+                    CAST(COUNT(*) AS INTEGER) as total,
+                    CAST(SUM(CASE WHEN status='up' THEN 1 ELSE 0 END) AS INTEGER) as up_count
+             FROM checks
+             WHERE monitor_id IN ({}) AND checked_at >= ? AND status IN ('up','warning','down','error')
+             GROUP BY monitor_id",
+            (1..=monitor_ids.len()).map(|i| format!("?{}", i)).collect::<Vec<_>>().join(",")
+        );
+
+        let mut stmt_7d =
+            sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(query_7d.as_str()));
+        for id in &monitor_ids {
+            stmt_7d = stmt_7d.bind(id);
+        }
+        stmt_7d = stmt_7d.bind(&cutoff_7d);
+        let uptimes_7d: Vec<(String, i64, i64)> = stmt_7d
+            .fetch_all(&self.pool)
+            .await
+            .context("Failed to calculate 7d uptime for cache")?;
+
+        // Single query for 30d uptime per monitor
+        let query_30d = format!(
+            "SELECT monitor_id,
+                    CAST(COUNT(*) AS INTEGER) as total,
+                    CAST(SUM(CASE WHEN status='up' THEN 1 ELSE 0 END) AS INTEGER) as up_count
+             FROM checks
+             WHERE monitor_id IN ({}) AND checked_at >= ? AND status IN ('up','warning','down','error')
+             GROUP BY monitor_id",
+            (1..=monitor_ids.len()).map(|i| format!("?{}", i)).collect::<Vec<_>>().join(",")
+        );
+
+        let mut stmt_30d =
+            sqlx::query_as::<_, (String, i64, i64)>(sqlx::AssertSqlSafe(query_30d.as_str()));
+        for id in &monitor_ids {
+            stmt_30d = stmt_30d.bind(id);
+        }
+        stmt_30d = stmt_30d.bind(&cutoff_30d);
+        let uptimes_30d: Vec<(String, i64, i64)> = stmt_30d
+            .fetch_all(&self.pool)
+            .await
+            .context("Failed to calculate 30d uptime for cache")?;
+
+        // Build lookup maps
+        let mut uptime_7d_map = std::collections::HashMap::new();
+        for (mid, total, up) in uptimes_7d {
+            if total > 0 {
+                uptime_7d_map.insert(mid, Some(up as f64 / total as f64 * 100.0));
+            } else {
+                uptime_7d_map.insert(mid, None);
+            }
+        }
+
+        let mut uptime_30d_map = std::collections::HashMap::new();
+        for (mid, total, up) in uptimes_30d {
+            if total > 0 {
+                uptime_30d_map.insert(mid, Some(up as f64 / total as f64 * 100.0));
+            } else {
+                uptime_30d_map.insert(mid, None);
+            }
+        }
+
+        // Prepare entries for upsert
+        let entries: Vec<(String, Option<f64>, Option<f64>)> = monitor_ids
+            .iter()
+            .map(|id| {
+                let u7 = uptime_7d_map.get(id).copied().flatten();
+                let u30 = uptime_30d_map.get(id).copied().flatten();
+                (id.clone(), u7, u30)
+            })
+            .collect();
+
+        self.upsert_uptime_cache(&entries).await?;
+        Ok(entries.len())
     }
 
     pub async fn get_monitor(&self, id: &str) -> Result<Option<Monitor>> {
@@ -845,16 +1142,18 @@ impl Database {
     pub async fn insert_check(&self, check: &CheckResult) -> Result<i64> {
         let result = sqlx::query(
             "INSERT INTO checks (monitor_id, status, status_code, response_time_ms, error_message, checked_at, \
-             tls_cert_expires_at, tls_cert_days_left, error_kind) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             tls_cert_expires_at, tls_cert_days_left, error_kind, network_health) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&check.monitor_id).bind(&check.status)
         .bind(check.status_code.map(|v| v as i64))
         .bind(check.response_time_ms).bind(&check.error_message).bind(&check.checked_at)
         .bind(&check.tls_cert_expires_at).bind(check.tls_cert_days_left)
         .bind(&check.error_kind)
+        .bind(&check.network_health)
         .execute(&self.pool).await
         .context("Failed to insert check")?;
+
         Ok(result.last_insert_rowid() as i64)
     }
 
@@ -866,7 +1165,7 @@ impl Database {
     ) -> Result<Vec<CheckResult>> {
         sqlx::query_as::<_, CheckResult>(
             "SELECT id, monitor_id, status, status_code, response_time_ms, error_message, checked_at, \
-             tls_cert_expires_at, tls_cert_days_left, error_kind \
+             tls_cert_expires_at, tls_cert_days_left, error_kind, network_health \
              FROM checks WHERE monitor_id=? ORDER BY checked_at DESC LIMIT ? OFFSET ?",
         )
         .bind(monitor_id).bind(limit).bind(offset)
@@ -893,7 +1192,7 @@ impl Database {
         let placeholders: Vec<String> = statuses.iter().map(|_| "?".to_string()).collect();
         let sql = format!(
             "SELECT id, monitor_id, status, status_code, response_time_ms, error_message, checked_at, \
-             tls_cert_expires_at, tls_cert_days_left, error_kind \
+             tls_cert_expires_at, tls_cert_days_left, error_kind, network_health \
              FROM checks WHERE monitor_id=? AND status IN ({}) ORDER BY checked_at DESC LIMIT ? OFFSET ?",
             placeholders.join(",")
         );
@@ -936,7 +1235,7 @@ impl Database {
     pub async fn get_latest_check(&self, monitor_id: &str) -> Result<Option<CheckResult>> {
         sqlx::query_as::<_, CheckResult>(
             "SELECT id, monitor_id, status, status_code, response_time_ms, error_message, checked_at, \
-             tls_cert_expires_at, tls_cert_days_left, error_kind \
+             tls_cert_expires_at, tls_cert_days_left, error_kind, network_health \
              FROM checks WHERE monitor_id=? ORDER BY checked_at DESC LIMIT 1",
         )
         .bind(monitor_id).fetch_optional(&self.pool).await
@@ -1031,7 +1330,7 @@ impl Database {
     pub async fn get_recent_checks_global(&self, limit: i64) -> Result<Vec<CheckResult>> {
         sqlx::query_as::<_, CheckResult>(
             "SELECT c.id, c.monitor_id, c.status, c.status_code, c.response_time_ms, c.error_message, c.checked_at, \
-             c.tls_cert_expires_at, c.tls_cert_days_left, c.error_kind \
+             c.tls_cert_expires_at, c.tls_cert_days_left, c.error_kind, c.network_health \
              FROM checks c \
              INNER JOIN (SELECT monitor_id, MAX(checked_at) as max_checked FROM checks GROUP BY monitor_id) latest \
              ON c.monitor_id = latest.monitor_id AND c.checked_at = latest.max_checked \
@@ -1524,10 +1823,11 @@ impl Database {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         sqlx::query(
             "INSERT INTO checks (monitor_id, status, status_code, response_time_ms, error_message, checked_at, \
-             tls_cert_expires_at, tls_cert_days_left, error_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             tls_cert_expires_at, tls_cert_days_left, error_kind, network_health) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&check.monitor_id)
         .bind(&check.status)
@@ -1538,6 +1838,7 @@ impl Database {
         .bind(&check.tls_cert_expires_at)
         .bind(check.tls_cert_days_left)
         .bind(&check.error_kind)
+        .bind(&check.network_health)
         .execute(&self.pool)
         .await
         .context("Failed to insert heartbeat check")?;

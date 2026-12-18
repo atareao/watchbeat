@@ -50,6 +50,8 @@ export interface CheckResult {
   /** Machine-readable failure cause (e.g. "connect_refused", "dns_error").
    * Omitted by the backend when there is no attributable cause. */
   error_kind?: string | null;
+  /** Network egress/DNS health at check time. May be absent on old checks. */
+  network_health?: "healthy" | "dns_degraded" | "down" | "unknown" | null;
   checked_at: string;
   tls_cert_expires_at: string | null;
   tls_cert_days_left: number | null;

@@ -109,6 +109,7 @@ async fn test_insert_and_get_checks() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     let id = db.insert_check(&check).await.unwrap();
     assert!(id > 0);
@@ -134,6 +135,7 @@ async fn test_get_latest_check() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -188,6 +190,7 @@ async fn test_dashboard_status() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     db.insert_check(&check).await.unwrap();
     let status = db.get_dashboard_status().await.unwrap();
@@ -214,6 +217,7 @@ async fn test_calculate_uptime() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -235,6 +239,7 @@ fn check_at(monitor_id: &str, status: &str, checked_at: &str) -> CheckResult {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     }
 }
 
@@ -494,6 +499,7 @@ async fn test_get_timeline() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -533,6 +539,7 @@ async fn test_get_timeline_since() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -549,6 +556,7 @@ async fn test_get_timeline_since() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -580,6 +588,7 @@ async fn test_get_monitor_summaries() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -597,6 +606,7 @@ async fn test_get_monitor_summaries() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -630,6 +640,7 @@ async fn test_calculate_uptime_50_percent() {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: None,
+            network_health: Some("unknown".into()),
         };
         db.insert_check(&check).await.unwrap();
     }
@@ -655,6 +666,7 @@ async fn test_get_dashboard_status_with_mixed() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     db.insert_check(&check).await.unwrap();
     // Monitor 2: down
@@ -672,6 +684,7 @@ async fn test_get_dashboard_status_with_mixed() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     db.insert_check(&check).await.unwrap();
     // Monitor 3: disabled (no checks)
@@ -705,6 +718,7 @@ async fn test_cleanup_old_checks() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     db.insert_check(&old_check).await.unwrap();
     // Insert a recent check
@@ -719,6 +733,7 @@ async fn test_cleanup_old_checks() {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     };
     db.insert_check(&recent_check).await.unwrap();
     // Verify both exist before cleanup
@@ -901,6 +916,7 @@ fn sample_check(monitor_id: &str) -> CheckResult {
         tls_cert_expires_at: None,
         tls_cert_days_left: None,
         error_kind: None,
+        network_health: Some("unknown".into()),
     }
 }
 

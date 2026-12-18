@@ -210,6 +210,31 @@ async fn manager_loop(
     active_tasks.store(task_map.len() as u64, Ordering::Relaxed);
     enabled_monitors.store(task_map.len() as u64, Ordering::Relaxed);
 
+    // Spawn background uptime cache recomputation task
+    let db_for_uptime = db.clone();
+    tokio::spawn(async move {
+        // Initial delay to let the system settle
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        loop {
+            // Read interval from settings (default 5 minutes)
+            let interval_minutes = db_for_uptime
+                .get_setting("uptime_cache_interval_minutes")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(5);
+            let interval = Duration::from_secs(interval_minutes * 60);
+
+            tracing::debug!("Running uptime cache recomputation");
+            if let Err(e) = db_for_uptime.recompute_all_uptime_cache().await {
+                tracing::error!("Failed to recompute uptime cache: {}", e);
+            }
+
+            tokio::time::sleep(interval).await;
+        }
+    });
+
     // Command loop
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -544,7 +569,12 @@ pub(crate) async fn run_monitor_check(
 
     // ── Attribution (Fase 3, D6): combine the failure cause with the health of
     // our own egress. `indeterminate` means the failure is not the target's.
-    let attributed = attribution::attribute(&outcome.status, outcome.cause, health.current());
+    let attributed = attribution::attribute(
+        &outcome.status,
+        outcome.cause,
+        health.current(),
+        outcome.status_code,
+    );
     let is_indeterminate = attributed == attribution::INDETERMINATE;
 
     // Confirmation logic
@@ -584,6 +614,7 @@ pub(crate) async fn run_monitor_check(
         tls_cert_expires_at: outcome.tls.as_ref().and_then(|t| t.cert_expires_at.clone()),
         tls_cert_days_left: outcome.tls.as_ref().and_then(|t| t.cert_days_left),
         error_kind: outcome.cause.map(|cause| cause.as_str().to_string()),
+        network_health: Some(health.current().as_str().to_string()),
     };
 
     // Write to DB when status changes OR at least once per interval_secs (time-based sampling)
@@ -1615,6 +1646,7 @@ mod tests {
             tls_cert_expires_at: None,
             tls_cert_days_left: None,
             error_kind: Some(FailureCause::ConnectRefused.as_str().to_string()),
+            network_health: Some("unknown".into()),
         };
 
         let with_cause: serde_json::Value =
