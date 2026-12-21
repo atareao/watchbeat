@@ -1,0 +1,132 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Europe/Madrid",
+  "schedule": [
+    "before 6am on monday"
+  ],
+  "baseBranchPatterns": [
+    "development"
+  ],
+  "dependencyDashboard": true,
+  "prConcurrentLimit": 5,
+  "automerge": false,
+  "platformAutomerge": false,
+  "separateMajorMinor": true,
+  "vulnerabilityAlerts": {
+    "automerge": false,
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ]
+  },
+  "packageRules": [
+    {
+      "automerge": false,
+      "description": "Sin automerge: los PR a development solo corren cargo audit y npm audit, sin compilar ni pasar tests. Activar automerge de parche/menor cuando exista CI de build+test en PR.",
+      "matchUpdateTypes": [
+        "patch",
+        "minor",
+        "major",
+        "pin",
+        "digest"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "description": "Parches de Cargo agrupados en un solo PR semanal",
+      "groupName": "parches de Cargo",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ]
+    },
+    {
+      "description": "Parches de npm agrupados en un solo PR semanal",
+      "groupName": "parches de npm",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ]
+    },
+    {
+      "description": "Menores de npm agrupados (revisión manual)",
+      "groupName": "menores de npm",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ]
+    },
+    {
+      "description": "Menores de crates >= 1.0 agrupados (revisión manual)",
+      "groupName": "menores de Cargo",
+      "matchCurrentVersion": "!/^0\\./",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ]
+    },
+    {
+      "automerge": false,
+      "description": "Crates 0.x: el salto menor puede romper compatibilidad; PR individual y revisión manual, sin agrupar ni automerge",
+      "matchCurrentVersion": "/^0\\./",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchUpdateTypes": [
+        "minor"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "description": "Imágenes base del Dockerfile: parche/menor agrupados (revisión manual)",
+      "groupName": "imágenes base Docker",
+      "matchManagers": [
+        "dockerfile"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ]
+    },
+    {
+      "description": "GitHub Actions: parche/menor agrupados (revisión manual). Las acciones van por tag mutable, no fijadas por SHA",
+      "groupName": "GitHub Actions",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ]
+    },
+    {
+      "automerge": false,
+      "description": "Mayores siempre a revisión manual, PR individual",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "platformAutomerge": false
+    },
+    {
+      "description": "La imagen watchbeat:latest del compose es la propia, construida en local; no es una dependencia externa",
+      "enabled": false,
+      "matchManagers": [
+        "docker-compose"
+      ],
+      "matchPackageNames": [
+        "watchbeat"
+      ]
+    }
+  ]
+}
